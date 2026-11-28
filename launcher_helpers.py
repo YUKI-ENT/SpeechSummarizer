@@ -3,11 +3,35 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import ipaddress
 import json
+import socket
 from pathlib import Path
 from typing import Any
 import urllib.error
 import urllib.request
+
+
+def listen_address_choices(saved_host: str) -> list[str]:
+    import psutil
+
+    choices = ["127.0.0.1"]
+    try:
+        interfaces = psutil.net_if_addrs()
+    except OSError:
+        interfaces = {}
+    for addresses in interfaces.values():
+        for address in addresses:
+            if address.family not in (socket.AF_INET, socket.AF_INET6):
+                continue
+            ip = ipaddress.ip_address(address.address)
+            if ip.is_loopback or ip.is_unspecified or ip.is_multicast:
+                continue
+            if address.address not in choices:
+                choices.append(address.address)
+    if saved_host and saved_host not in choices:
+        choices.append(saved_host)
+    return choices
 
 
 def resolve_launcher_path(value: str, app_dir: Path) -> Path:

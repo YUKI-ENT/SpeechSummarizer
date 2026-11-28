@@ -101,7 +101,7 @@ try {
   Write-Host "[build] python=$buildPython"
 
   Write-Host "[build] checking required packages..."
-  & $buildPython -c "import struct; from importlib.metadata import version; import PyInstaller, faster_whisper, ctranslate2; assert struct.calcsize('P') * 8 == 64, '64-bit Python is required'; print('PyInstaller=' + version('pyinstaller')); print('faster-whisper=' + version('faster-whisper')); print('ctranslate2=' + version('ctranslate2'))"
+  & $buildPython -c "import struct; from importlib.metadata import version; import PyInstaller, faster_whisper, ctranslate2, psutil, launcher_tls; assert struct.calcsize('P') * 8 == 64, '64-bit Python is required'; print('PyInstaller=' + version('pyinstaller')); print('faster-whisper=' + version('faster-whisper')); print('ctranslate2=' + version('ctranslate2'))"
   if ($LASTEXITCODE -ne 0) {
     throw "ビルド用Pythonに必須packageがありません。requirements.txt と PyInstaller をインストールしてください: $buildPython"
   }

@@ -1,5 +1,6 @@
 import json
 import locale
+import os
 import queue
 import shutil
 import subprocess
@@ -19,6 +20,7 @@ from launcher_helpers import (
     build_qwen_server_command,
     build_vibevoice_server_command,
     fetch_asr_ready_status,
+    listen_address_choices,
     resolve_launcher_path,
 )
 from memo_ai_prompts import normalize_memo_ai_settings
@@ -362,7 +364,7 @@ class LauncherApp:
             parent.columnconfigure(i, weight=1)
 
         row = 0
-        self._add_entry(parent, "host", "待受IPアドレス", ("host",), kind="str", row=row)
+        self.host_box = self._add_choice(parent, "host", "待受IPアドレス", ("host",), [], row=row)
         row += 1
         ttk.Button(parent, text="ログインパスワードを設定", command=self.set_client_password).grid(row=row, column=0, sticky="w")
         row += 1
@@ -385,6 +387,8 @@ class LauncherApp:
         self._add_bool(parent, "windows_auto_start_server", "Windows GUI起動時にサーバーも自動起動", ("windows_launcher", "auto_start_server"), row=row)
         row += 1
         self._add_bool(parent, "ssl_enabled", "SSL有効", ("ssl", "enabled"), row=row)
+        ttk.Button(parent, text="HTTPS証明書を生成・設定", command=self.generate_tls_certificate).grid(
+            row=row, column=1, sticky="w")
         row += 1
         self._add_path_entry(parent, "certfile", "SSL certfile", ("ssl", "certfile"), row=row, select="file")
         row += 1
@@ -1289,6 +1293,7 @@ class LauncherApp:
             self._set_widget_tree_enabled(self.qwen_settings_box, True)
             self._set_widget_tree_enabled(self.vibevoice_settings_box, True)
         self.cfg = load_config()
+        self.host_box.configure(values=listen_address_choices(self.cfg.get("host", "127.0.0.1")))
         schedule = self.cfg.get("auto_recording", {}).get("schedule", default_auto_recording()["schedule"])
         for day, var in self.auto_recording_days.items():
             var.set(", ".join(schedule.get(day, [])))
@@ -1885,9 +1890,37 @@ class LauncherApp:
         self._append_log("[launcher] server stopped")
         self._update_status()
 
+    def generate_tls_certificate(self):
+        host = self.vars["host"].get().strip()
+        try:
+            from launcher_tls import issue_certificate
+
+            profile = Path(os.environ.get("LOCALAPPDATA") or Path.home())
+            cert, key, public_ca = issue_certificate(
+                profile / "SpeechSummarizer" / "tls", host, self.host_box.cget("values"))
+            cfg = load_config()
+            cfg["host"] = host
+            cfg.setdefault("ssl", {}).update(enabled=True, certfile=str(cert), keyfile=str(key))
+            save_config(cfg)
+        except Exception as e:
+            messagebox.showerror("HTTPS設定エラー", str(e), parent=self.root)
+            return
+
+        self.cfg = cfg
+        self.vars["ssl_enabled"].set(True)
+        self.vars["certfile"].set(str(cert))
+        self.vars["keyfile"].set(str(key))
+        message = (f"待受アドレス {host} とHTTPS設定を保存しました。サーバー起動時に反映されます。\n\n"
+                   f"接続端末の「信頼されたルート証明機関」に登録する証明書：\n{public_ca}")
+        if sys.platform == "win32":
+            if messagebox.askyesno("HTTPS設定", message + "\n\n証明書のフォルダーを開きますか？", parent=self.root):
+                os.startfile(public_ca.parent)
+        else:
+            messagebox.showinfo("HTTPS設定", message, parent=self.root)
+
     def set_client_password(self):
         from client_auth import set_password
-        password = simpledialog.askstring("ログイン設定", "新しいパスワード（12文字以上）", show="*", parent=self.root)
+        password = simpledialog.askstring("ログイン設定", "新しいパスワード（4文字以上）", show="*", parent=self.root)
         if password is None:
             return
         confirm = simpledialog.askstring("ログイン設定", "確認のため再入力してください", show="*", parent=self.root)
@@ -1993,6 +2026,7 @@ def run_gui() -> None:
 def main() -> None:
     if "--check-server-imports" in sys.argv[1:]:
         import app as _server_import_check  # noqa: F401
+        import launcher_tls as _tls_import_check  # noqa: F401
         return
     if "--server" in sys.argv[1:]:
         import app as server_app
