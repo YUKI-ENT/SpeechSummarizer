@@ -1596,7 +1596,20 @@
       }
     };
     ws.onerror = e => log('[ws] error ' + e);
-    ws.onclose = () => {
+    ws.onclose = async (event) => {
+      if (event.code === 4001) {
+        location.replace('/login');
+        return;
+      }
+      if (event.code === 1006) {
+        try {
+          const response = await fetch('/api/version', {signal: AbortSignal.timeout(3000)});
+          if (response.status === 401) {
+            location.replace('/login');
+            return;
+          }
+        } catch { /* サーバー停止・ネットワーク切断 */ }
+      }
       recordingControlReady = false;
       for (const waiter of recordingReplies.values()) waiter.reject(new Error('接続が切断されました。'));
       recordingReplies.clear();

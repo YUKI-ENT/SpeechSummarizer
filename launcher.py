@@ -11,7 +11,7 @@ import webbrowser
 from pathlib import Path
 from urllib.parse import urlparse
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 from tkinter.scrolledtext import ScrolledText
 from app_version import APP_VERSION
 from launcher_helpers import (
@@ -51,6 +51,7 @@ DEFAULT_HEARING_TRANSLATION_LANGUAGES = [
     {"id": "ko", "label": "韓国語", "name": "Korean"},
 ]
 FIELD_DEFAULTS = {
+    "host": "127.0.0.1",
     "auto_recording_minutes": 20,
     "memo_templates_path": "./memo_templates.json",
     "hearing_translation_enabled": True,
@@ -361,6 +362,10 @@ class LauncherApp:
             parent.columnconfigure(i, weight=1)
 
         row = 0
+        self._add_entry(parent, "host", "待受IPアドレス", ("host",), kind="str", row=row)
+        row += 1
+        ttk.Button(parent, text="ログインパスワードを設定", command=self.set_client_password).grid(row=row, column=0, sticky="w")
+        row += 1
         self._add_entry(parent, "port", "Port", ("port",), kind="int", row=row, width=12)
         row += 1
         self._add_path_entry(parent, "dyna_watch_dir", "ID監視フォルダ", ("dyna_watch_dir",), row=row, select="dir")
@@ -1880,12 +1885,32 @@ class LauncherApp:
         self._append_log("[launcher] server stopped")
         self._update_status()
 
+    def set_client_password(self):
+        from client_auth import set_password
+        password = simpledialog.askstring("ログイン設定", "新しいパスワード（12文字以上）", show="*", parent=self.root)
+        if password is None:
+            return
+        confirm = simpledialog.askstring("ログイン設定", "確認のため再入力してください", show="*", parent=self.root)
+        if confirm is None:
+            return
+        if confirm != password:
+            messagebox.showerror("ログイン設定", "入力が一致しません", parent=self.root)
+            return
+        try:
+            set_password(APP_DIR, password)
+        except (OSError, ValueError) as e:
+            messagebox.showerror("ログイン設定", str(e), parent=self.root)
+            return
+        messagebox.showinfo("ログイン設定", "保存しました。既存の接続を終了するにはサーバーを再起動してください。", parent=self.root)
+
     def open_browser(self) -> None:
         cfg = load_config()
         port = int(cfg.get("port", 8000))
         ssl_enabled = bool(get_nested(cfg, ("ssl", "enabled"), False))
         scheme = "https" if ssl_enabled else "http"
-        webbrowser.open(f"{scheme}://127.0.0.1:{port}")
+        host = cfg.get("host", "127.0.0.1")
+        host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
+        webbrowser.open(f"{scheme}://{('[' + host + ']') if ':' in host else host}:{port}")
 
     def _read_process_output(self, proc: subprocess.Popen, label: str) -> None:
         if not proc.stdout:

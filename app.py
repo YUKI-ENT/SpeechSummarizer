@@ -1758,7 +1758,10 @@ async def dyna_watch_task():
 # Web
 # -------------------------
 STATIC_DIR = resolve_relpath("static")
+from client_auth import ClientAuth, PASSWORD_FILE, server_host
+
 app = FastAPI()
+app.add_middleware(ClientAuth, cfg=CFG, directory=APP_DIR)
 
 
 @app.middleware("http")
@@ -3594,10 +3597,13 @@ def run_server():
     )
     SSL_CFG = CFG.get("ssl", {}) or {}
 
+    if not (APP_DIR / PASSWORD_FILE).is_file():
+        raise RuntimeError("ランチャーまたは python client_auth.py でログインパスワードを設定してください")
+    host = server_host(CFG)
     if SSL_CFG.get("enabled"):
         uvicorn.run(
             app,
-            host="0.0.0.0",
+            host=host,
             port=int(CFG.get("port", 8000)),
             ssl_certfile=SSL_CFG.get("certfile"),
             ssl_keyfile=SSL_CFG.get("keyfile")
@@ -3605,7 +3611,7 @@ def run_server():
     else:
         uvicorn.run(
             app,
-            host="0.0.0.0",
+            host=host,
             port=int(CFG.get("port", 8000))
         )
 

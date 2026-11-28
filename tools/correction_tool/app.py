@@ -11,7 +11,6 @@ import shutil
 
 from llm_openai_compat import list_openai_models, openai_chat_text
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -43,13 +42,6 @@ CORRECTION_RESPONSE_SUFFIX = (
 )
 
 app = FastAPI(title="Correction Dictionary Builder")
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 

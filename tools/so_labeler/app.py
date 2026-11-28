@@ -6,7 +6,6 @@ import time
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -42,13 +41,6 @@ TEMPLATE_DIR = _resolve_resource_dir('templates')
 logger = logging.getLogger('so_labeler.api')
 
 app = FastAPI(title='S/O Boundary Reviewer')
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=['*'],
-    allow_credentials=True,
-    allow_methods=['*'],
-    allow_headers=['*'],
-)
 app.mount('/static', StaticFiles(directory=str(STATIC_DIR)), name='static')
 
 

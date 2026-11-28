@@ -39,6 +39,25 @@ class ChartBranchTests(unittest.IsolatedAsyncioTestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
+    @contextlib.asynccontextmanager
+    async def authenticated_client(self):
+        from client_auth import ClientAuth, set_password
+        from starlette.middleware import Middleware
+
+        set_password(self.root, "test-client-password")
+        application = copy.copy(app_module.app)
+        application.middleware_stack = None
+        application.user_middleware = [
+            Middleware(ClientAuth, cfg={}, directory=self.root) if item.cls is ClientAuth else item
+            for item in application.user_middleware
+        ]
+        transport = httpx.ASGITransport(app=application)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
+            login = await client.post("/login", data={"password": "test-client-password"},
+                                      headers={"Origin": "http://localhost"})
+            self.assertEqual(login.status_code, 303)
+            yield client
+
     async def test_branch_switch_creates_separate_session_and_return_resumes_exact_branch(self):
         app_module.new_session("12345")
         legacy = app_module.CURRENT["text_path"]
@@ -169,8 +188,7 @@ class ChartBranchTests(unittest.IsolatedAsyncioTestCase):
     async def test_history_http_response_uses_index_and_includes_info_and_timing(self):
         app_module.new_session("12345", 0)
         app_module.save_patient_info({"patient_id": "12345", "name": "テスト患者"})
-        transport = httpx.ASGITransport(app=app_module.app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        async with self.authenticated_client() as client:
             with patch.object(Path, "glob", side_effect=AssertionError("directory scan")), \
                  patch.object(Path, "open", side_effect=AssertionError("transcript read")):
                 response = await client.get("/api/patient/12345/sessions")
@@ -195,8 +213,7 @@ class ChartBranchTests(unittest.IsolatedAsyncioTestCase):
                 release.wait(timeout=5)
             return original(path, *args, **kwargs)
 
-        transport = httpx.ASGITransport(app=app_module.app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        async with self.authenticated_client() as client:
             with patch.object(Path, "read_text", slow_read):
                 summary_task = asyncio.create_task(client.get("/api/llm/history/item/" + name))
                 try:

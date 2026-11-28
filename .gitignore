@@ -39,3 +39,5 @@ myCA.pem
 .code-workspace
 .vscode/
 log
+
+/.client-password

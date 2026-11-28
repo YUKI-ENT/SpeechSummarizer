@@ -230,7 +230,20 @@
     ws = new WebSocket(`${scheme}//${location.host}/ws?${query}`);
     ws.binaryType = 'arraybuffer';
     ws.onmessage = handleWsMessage;
-    ws.onclose = () => {
+    ws.onclose = async (event) => {
+      if (event.code === 4001) {
+        location.replace('/login');
+        return;
+      }
+      if (event.code === 1006) {
+        try {
+          const response = await fetch('/api/version', {signal: AbortSignal.timeout(3000)});
+          if (response.status === 401) {
+            location.replace('/login');
+            return;
+          }
+        } catch { /* サーバー停止・ネットワーク切断 */ }
+      }
       if (flushWaiter) {
         flushWaiter.resolve();
         flushWaiter = null;
