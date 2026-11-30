@@ -88,6 +88,7 @@
           body: JSON.stringify({ document_type: 'free_text', title: '音声メモ' })
         });
 
+    document.getElementById('recorderName').textContent = '記録者 ' + data.current_user;
     memoId = data.memo.id;
     currentPatientId = data.memo.patient_id || '';
     memoIdEl.textContent = memoId;
@@ -191,6 +192,9 @@
   function handleWsMessage(event) {
     let message;
     try { message = JSON.parse(event.data); } catch (_) { return; }
+    if (message.type === 'status' && message.recorded_by) {
+      document.getElementById('recorderName').textContent = '記録者 ' + message.recorded_by;
+    }
     if (message.type === 'level') levelEl.textContent = message.dbfs;
     if (
       message.type === 'asr' &&

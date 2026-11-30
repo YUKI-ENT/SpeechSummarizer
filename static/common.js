@@ -1508,6 +1508,7 @@
     if (msg.type === 'level' && levelEl) levelEl.textContent = msg.dbfs;
 
     if (msg.type === 'status') {
+      if (msg.recorded_by) document.getElementById('recorderName').textContent = '記録者 ' + msg.recorded_by;
       selectPatientContext(msg.patient_id || '', msg.chart_branch ?? null, msg.session_txt || '');
       switchViewRefresh = null; // Reconnects must see updates made while disconnected.
       log('[status] ' + msg.msg + (msg.session_txt ? ' session=' + msg.session_txt : ''));

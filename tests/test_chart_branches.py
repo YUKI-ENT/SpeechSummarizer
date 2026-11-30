@@ -44,7 +44,7 @@ class ChartBranchTests(unittest.IsolatedAsyncioTestCase):
         from client_auth import ClientAuth, set_password
         from starlette.middleware import Middleware
 
-        set_password(self.root, "test-client-password")
+        set_password(self.root, "記録者A", "test-client-password")
         application = copy.copy(app_module.app)
         application.middleware_stack = None
         application.user_middleware = [
@@ -53,7 +53,7 @@ class ChartBranchTests(unittest.IsolatedAsyncioTestCase):
         ]
         transport = httpx.ASGITransport(app=application)
         async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
-            login = await client.post("/login", data={"password": "test-client-password"},
+            login = await client.post("/login", data={"username": "記録者A", "password": "test-client-password"},
                                       headers={"Origin": "http://localhost"})
             self.assertEqual(login.status_code, 303)
             yield client
@@ -120,7 +120,7 @@ class ChartBranchTests(unittest.IsolatedAsyncioTestCase):
              patch.object(app_module, "get_asr_provider", return_value=SimpleNamespace(transcribe=transcribe)):
             worker = asyncio.create_task(app_module.asr_worker(socket, state))
             try:
-                await state.asr_q.put({"target": target, "seg_id": 1, "wav": "dummy.wav", "dur": 1})
+                await state.asr_q.put({"target": target, "recorded_by": "記録者A", "seg_id": 1, "wav": "dummy.wav", "dur": 1})
                 await asyncio.wait_for(started.wait(), timeout=2)
                 await app_module._do_patient_switch("12345", chart_branch=1)
                 release.set()
@@ -132,6 +132,7 @@ class ChartBranchTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("枝番0での会話", original.read_text())
         self.assertEqual(Path(app_module.CURRENT["text_path"]).read_text(), "")
         events = [json.loads(line) for line in original.with_suffix(".jsonl").read_text().splitlines()]
+        self.assertEqual(events[-1]["recorded_by"], "記録者A")
         self.assertEqual(events[-1]["target"], target)
         self.assertEqual(events[-1]["patient_id"], "12345")
 
@@ -184,6 +185,28 @@ class ChartBranchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["chart_branch"], 3)
         invalid = await app_module.api_patient_switch({"patient_id": "12345", "chart_branch": True})
         self.assertEqual(invalid.status_code, 400)
+
+    async def test_recorder_follows_authenticated_operator(self):
+        from client_auth import set_password
+
+        origin = {"Origin": "http://localhost"}
+        with patch.object(app_module, "MEMO_OUTPUTS_DIR", self.root):
+            async with self.authenticated_client() as client:
+                await client.post("/api/patient/switch", json={"patient_id": "12345"}, headers=origin)
+                path = Path(app_module.CURRENT["jsonl_path"])
+                self.assertEqual(json.loads(path.read_text().splitlines()[0])["recorded_by"], "記録者A")
+                created = await client.post("/api/memos", json={"recorded_by": "別人"}, headers=origin)
+                memo = created.json()["memo"]
+                self.assertEqual(memo["recorded_by"], "記録者A")
+                set_password(self.root, "記録者B", "second-password")
+                login = await client.post("/login", data={"username": "記録者B", "password": "second-password"},
+                                          headers=origin)
+                self.assertEqual(login.status_code, 303)
+                url = "/api/memos/" + memo["id"]
+                saved = await client.post(url + "/draft", json={"text": "更新", "updated_by": "別人"}, headers=origin)
+                self.assertEqual(saved.status_code, 200)
+                stored = (await client.get(url)).json()["memo"]
+                self.assertEqual((stored["recorded_by"], stored["updated_by"]), ("記録者A", "記録者B"))
 
     async def test_history_http_response_uses_index_and_includes_info_and_timing(self):
         app_module.new_session("12345", 0)

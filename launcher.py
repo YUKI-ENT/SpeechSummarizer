@@ -366,7 +366,7 @@ class LauncherApp:
         row = 0
         self.host_box = self._add_choice(parent, "host", "待受IPアドレス", ("host",), [], row=row)
         row += 1
-        ttk.Button(parent, text="ログインパスワードを設定", command=self.set_client_password).grid(row=row, column=0, sticky="w")
+        ttk.Button(parent, text="ログインユーザーを登録・更新", command=self.set_client_password).grid(row=row, column=0, sticky="w")
         row += 1
         self._add_entry(parent, "port", "Port", ("port",), kind="int", row=row, width=12)
         row += 1
@@ -1920,7 +1920,10 @@ class LauncherApp:
 
     def set_client_password(self):
         from client_auth import set_password
-        password = simpledialog.askstring("ログイン設定", "新しいパスワード（4文字以上）", show="*", parent=self.root)
+        username = simpledialog.askstring("ログイン設定", "ユーザー名（登録済みの場合はパスワードを更新）", parent=self.root)
+        if username is None:
+            return
+        password = simpledialog.askstring("ログイン設定", "新しいパスワード（4文字以上、数字のみでも可）", show="*", parent=self.root)
         if password is None:
             return
         confirm = simpledialog.askstring("ログイン設定", "確認のため再入力してください", show="*", parent=self.root)
@@ -1930,7 +1933,7 @@ class LauncherApp:
             messagebox.showerror("ログイン設定", "入力が一致しません", parent=self.root)
             return
         try:
-            set_password(APP_DIR, password)
+            set_password(APP_DIR, username, password)
         except (OSError, ValueError) as e:
             messagebox.showerror("ログイン設定", str(e), parent=self.root)
             return

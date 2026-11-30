@@ -41,3 +41,4 @@ myCA.pem
 log
 
 /.client-password
+/.client-users.sqlite3*

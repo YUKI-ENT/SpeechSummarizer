@@ -28,6 +28,7 @@ from memo_templates import load_memo_templates
 from auto_recording import normalize_auto_recording, within_schedule, RecordingSession
 from session_store import SessionIndex, parse_session_name, decode_chart_id
 
+from client_auth import ClientAuth, USERS_FILE, current_recorder, server_host
 import numpy as np
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Body, Request
 from fastapi.staticfiles import StaticFiles
@@ -408,6 +409,8 @@ def apply_corrections(text: str, rules: dict, model_name: Optional[str] = None) 
     return out_text, stats
 
 def append_jsonl_line(jsonl_path: Path, obj: dict):
+    if "recorded_by" not in obj and current_recorder.get() is not None:
+        obj = {**obj, "recorded_by": current_recorder.get()}
     s = json.dumps(obj, ensure_ascii=False)
     with jsonl_path.open("a", encoding="utf-8") as f:
         f.write(s + "\n")
@@ -476,10 +479,7 @@ def append_jsonl(obj: dict, jsonl_path: str):
         if k in obj and isinstance(obj[k], str):
             obj[k] = _normalize_jsonl_text(obj[k])
 
-    line = json.dumps(obj, ensure_ascii=False)
-    with open(jsonl_path, "a", encoding="utf-8") as f:
-        f.write(line + "\n")
-    index_session_event(jsonl_path, obj)
+    append_jsonl_line(Path(jsonl_path), obj)
 
 
 def append_text_line(text_path: str, s: str):
@@ -1758,7 +1758,6 @@ async def dyna_watch_task():
 # Web
 # -------------------------
 STATIC_DIR = resolve_relpath("static")
-from client_auth import ClientAuth, PASSWORD_FILE, server_host
 
 app = FastAPI()
 app.add_middleware(ClientAuth, cfg=CFG, directory=APP_DIR)
@@ -2115,12 +2114,13 @@ async def api_memo_create(payload: Dict[str, Any] = Body(default={})):
         "document_type": document_type,
         "title": title,
         "status": "draft",
+        "recorded_by": current_recorder.get(),
         "created_at": created_at,
         "updated_at": created_at,
     }
     paths["draft_path"].touch(exist_ok=False)
     paths["meta_path"].write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-    return {"ok": True, "memo": meta, "draft": ""}
+    return {"ok": True, "memo": meta, "current_user": current_recorder.get(), "draft": ""}
 
 
 @app.get("/api/memos")
@@ -2165,6 +2165,7 @@ async def api_memo_get(memo_id: str):
     return {
         "ok": True,
         "memo": meta,
+        "current_user": current_recorder.get(),
         "draft": paths["draft_path"].read_text(encoding="utf-8", errors="replace") if paths["draft_path"].exists() else "",
     }
 
@@ -2183,6 +2184,7 @@ async def api_memo_save_draft(memo_id: str, payload: Dict[str, Any] = Body(...))
         return JSONResponse({"ok": False, "error": str(e)}, status_code=404)
 
     paths["draft_path"].write_text(text, encoding="utf-8")
+    meta["updated_by"] = current_recorder.get()
     meta["updated_at"] = now_iso()
     paths["meta_path"].write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     return {"ok": True, "updated_at": meta["updated_at"]}
@@ -2586,6 +2588,7 @@ async def api_llm_soap(payload: Dict[str, Any] = Body(...)):
         elapsed = round(time.time() - t0, 3)
 
         saved_id = save_llm_summary(jsonl_path=jsonl_path, model=model, prompt_id=prompt_id, summary=summary)
+        append_jsonl({"type": "llm_summary", "ts": now_iso(), "llm_file": saved_id}, jsonl_path)
         return {
             "ok": True,
             "summary": summary,
@@ -3038,6 +3041,7 @@ async def api_patient_switch(payload: Dict[str, Any] = Body(...)):
 # -------------------------
 class State:
     def __init__(self, active_target: dict | None = None):
+        self.recorded_by = current_recorder.get()
         self.buf = np.zeros((0,), dtype=np.float32)
         self.ring: list[np.ndarray] = []
         self.in_speech = False
@@ -3173,6 +3177,7 @@ class State:
         }
 
         seg = {
+            "recorded_by": self.recorded_by,
             "seg_id": self.seg_index,
             "dur": round(dur, 2),
             "wav": str(wavpath),
@@ -3332,6 +3337,7 @@ async def asr_worker(ws: WebSocket, st: State):
                     append_text_line(str(destination["text_path"]), text_ui)
                 append_jsonl({
                     "type": "asr",
+                    "recorded_by": job.get("recorded_by", st.recorded_by),
                     "ts": now_iso(),
                     "patient_id": pid,
                     "seg_id": seg_id,
@@ -3421,6 +3427,7 @@ async def ws_endpoint(ws: WebSocket, target_type: str = "", target_id: str = "")
         await ws.send_json({
             "type": "status",
             "msg": "connected",
+            "recorded_by": st.recorded_by,
             "patient_id": CURRENT["patient_id"],
             "chart_branch": CURRENT.get("chart_branch"),
             "session_txt": (Path(CURRENT["text_path"]).name if CURRENT.get("text_path") else ""),
@@ -3597,8 +3604,8 @@ def run_server():
     )
     SSL_CFG = CFG.get("ssl", {}) or {}
 
-    if not (APP_DIR / PASSWORD_FILE).is_file():
-        raise RuntimeError("ランチャーまたは python client_auth.py でログインパスワードを設定してください")
+    if not (APP_DIR / USERS_FILE).is_file():
+        raise RuntimeError("ランチャーまたは python client_auth.py でユーザー名とパスワードを登録してください")
     host = server_host(CFG)
     if SSL_CFG.get("enabled"):
         uvicorn.run(
