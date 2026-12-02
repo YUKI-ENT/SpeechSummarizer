@@ -1,11 +1,41 @@
 <!doctype html>
-<html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>診療履歴の閲覧</title>
-<style>body{font:1rem system-ui;max-width:65rem;margin:auto;padding:2rem}select,button,input{font:inherit;padding:.4rem}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}</style>
-<h1>診療履歴の閲覧</h1>
-<a href="/account/totp">二要素認証</a>
-      <form action="/logout" method="post"><button>ログアウト</button></form>
-<p><label>診療記録 <select id="sessions"><option value="">選択してください</option></select></label></p>
-<label>患者番号 <input id="patient"></label> <button id="search">要約・メモを検索</button>
-<div id="results"></div><pre id="body" aria-live="polite"></pre>
-<script src="/static/viewer.js"></script></html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>診療履歴の閲覧 | SpeechSummarizer</title>
+  <link rel="stylesheet" href="/static/style.css?v=20261202">
+</head>
+<body class="log-collapsed viewer">
+  <header class="nav">
+    <div class="brand"><div class="title">SpeechSummarizer</div><div class="sub">閲覧のみ</div></div>
+    <div class="nav-center">
+      <form id="lookup" class="patient-input-group">
+        <label class="nav-label" for="patient">カルテNo:</label>
+        <select id="patients" class="patient-select" aria-label="患者履歴"><option value="">履歴</option></select>
+        <input id="patient" class="patient-input" placeholder="ID入力" autocomplete="off">
+        <button class="btn btn-sm">表示</button>
+      </form>
+    </div>
+    <div class="nav-right">
+      <button type="button" class="btn btn-sm" id="btnToggleLog" aria-pressed="false">ログ</button>
+      <a href="/account/totp">二要素認証</a>
+      <form method="post" action="/logout"><button class="btn btn-sm">ログアウト</button></form>
+    </div>
+  </header>
+  <main class="main-layout">
+    <aside class="sidebar card">
+      <div class="hd"><h3>受診履歴</h3><span id="sidebarPid" class="muted2 sidebar-pid"></span></div>
+      <div id="results" class="bd sidebar-body"><div class="muted2 sidebar-empty">カルテNoを選択または入力してください</div></div>
+    </aside>
+    <section class="timeline-area" aria-live="polite">
+      <article class="card karte-card">
+        <div class="karte-card-hd"><strong id="heading" class="karte-date">診療記録</strong></div>
+        <div id="body" class="bd viewer-record">履歴から記録を選択してください</div>
+      </article>
+    </section>
+    <aside class="card log-card"><div class="hd"><h3>ログ</h3></div><div class="bd"><div id="log"></div></div></aside>
+  </main>
+  <script src="/static/viewer.js?v=20261202"></script>
+</body>
+</html>

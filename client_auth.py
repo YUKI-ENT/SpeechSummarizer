@@ -108,7 +108,7 @@ def next_midnight(now):
 
 
 VIEW_ROUTES = re.compile(
-    r"/(?:|memo|static/viewer\.js|api/(?:sessions/basic|session/[^/]+|"
+    r"/(?:|static/(?:viewer\.js|style\.css)|api/(?:sessions/basic|session/[^/]+|"
     r"llm/history(?:/item/[^/]+)?|memos(?:/[^/]+)?))"
 )
 ROLES = {"viewer", "doctor"}
