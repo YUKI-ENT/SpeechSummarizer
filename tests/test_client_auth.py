@@ -169,10 +169,20 @@ class ClientAuthTest(unittest.TestCase):
                     self.assertEqual(login().status_code, 401)
                     self.assertEqual(login("287082").status_code, 401)
                     self.assertEqual(login("081804", "wrong").status_code, 401)
-                    self.assertEqual(login("081804").status_code, 303)
+                    logged_in = login("081804")
+                    self.assertEqual(logged_in.status_code, 303)
                     from client_auth import authenticate
                     self.assertIsNone(authenticate(directory / USERS_FILE, "alice", "test-password", "081804"))
-                configure_totp(directory, "alice")
+                headers = {"Origin": "http://localhost", "Cookie": logged_in.headers["set-cookie"].split(";", 1)[0]}
+                with patch("client_auth.time.time", return_value=1111111111):
+                    self.assertTrue(client.get("/account/me", headers=headers).json()["totp_enabled"])
+                    fields = {"password": "test-password", "otp": "081804"}
+                    # Allow the next reauthentication after the login attempts above.
+                    with patch("client_auth.time.monotonic", return_value=1000000000):
+                        self.assertEqual(client.post("/account/totp", headers=headers, data=fields).status_code, 403)
+                        fields["otp"] = "050471"
+                        self.assertEqual(client.post("/account/totp", headers=headers, data=fields).status_code, 200)
+                    self.assertEqual(client.get("/account/me", headers=headers).status_code, 401)
                 self.assertIsNotNone(authenticate(directory / USERS_FILE, "alice", "test-password", ""))
 
     def test_browser_enrollment_for_viewer(self):
@@ -199,6 +209,31 @@ class ClientAuthTest(unittest.TestCase):
                 self.assertEqual(client.get(url).status_code, 401)
                 from client_auth import totp_state
                 self.assertTrue(totp_state(root / USERS_FILE, "alice")[0])
+
+    def test_self_service_password_preserves_role_and_revokes_session(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            set_password(root, "医師A", "before", "doctor")
+            app = FastAPI()
+            app.add_middleware(ClientAuth, cfg={}, directory=root)
+            with TestClient(app, base_url="http://localhost") as client:
+                origin = {"Origin": "http://localhost"}
+
+                def login(password):
+                    return client.post("/login", data={"username": "医師A", "password": password},
+                                       headers=origin, follow_redirects=False)
+
+                self.assertEqual(login("before").status_code, 303)
+                self.assertEqual(client.get("/account/me").json(),
+                                 {"username": "医師A", "role": "doctor", "totp_enabled": False})
+                fields = {"password": "incorrect", "new_password": "after"}
+                self.assertEqual(client.post("/account/password", data=fields, headers=origin).status_code, 403)
+                fields["password"] = "before"
+                self.assertEqual(client.post("/account/password", data=fields, headers=origin).status_code, 200)
+                self.assertEqual(client.get("/account/me").status_code, 401)
+                self.assertEqual(login("before").status_code, 401)
+                self.assertEqual(login("after").status_code, 303)
+                self.assertEqual(client.get("/account/me").json()["role"], "doctor")
 
     def test_remote_bind_requires_tls(self):
         self.assertEqual(server_host({}), "127.0.0.1")

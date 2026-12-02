@@ -19,23 +19,47 @@
     </div>
     <div class="nav-right">
       <button type="button" class="btn btn-sm" id="btnToggleLog" aria-pressed="false">ログ</button>
-      <a href="/account/totp">二要素認証</a>
-      <form method="post" action="/logout"><button class="btn btn-sm">ログアウト</button></form>
+
+      <details class="account-menu">
+        <summary class="btn btn-sm">アカウント</summary>
+        <div class="account-panel">
+          <span class="account-role"></span>
+          <a href="/account/password">パスワード変更</a>
+          <a href="/account/totp">二要素認証</a>
+          <form method="post" action="/logout"><button>ログアウト</button></form>
+        </div>
+      </details>
     </div>
   </header>
   <main class="main-layout">
     <aside class="sidebar card">
+      <div id="patientInfo" class="sidebar-patient-info"></div>
       <div class="hd"><h3>受診履歴</h3><span id="sidebarPid" class="muted2 sidebar-pid"></span></div>
       <div id="results" class="bd sidebar-body"><div class="muted2 sidebar-empty">カルテNoを選択または入力してください</div></div>
     </aside>
     <section class="timeline-area" aria-live="polite">
-      <article class="card karte-card">
-        <div class="karte-card-hd"><strong id="heading" class="karte-date">診療記録</strong></div>
-        <div id="body" class="bd viewer-record">履歴から記録を選択してください</div>
-      </article>
+      <div id="timeline" class="karte-timeline">履歴から記録を選択してください</div>
+      <template id="visit">
+        <article class="card karte-card">
+          <div class="karte-card-hd">
+            <strong class="karte-date"></strong><span class="badge"></span>
+          </div>
+          <details class="asr-section">
+            <summary class="asr-summary"><span>認識テキスト</span></summary>
+            <pre class="asr-text"></pre>
+          </details>
+          <div class="llm-section">
+            <div class="llm-section-hd"><strong class="llm-section-title">AI処理結果</strong>
+              <select class="select select-sm" aria-label="LLM結果の履歴"></select>
+            </div>
+            <pre class="llm-text"></pre>
+          </div>
+        </article>
+      </template>
     </section>
     <aside class="card log-card"><div class="hd"><h3>ログ</h3></div><div class="bd"><div id="log"></div></div></aside>
   </main>
   <script src="/static/viewer.js?v=20261202"></script>
+  <script src="/static/account.js"></script>
 </body>
 </html>

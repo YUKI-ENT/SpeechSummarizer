@@ -33,44 +33,49 @@ from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 USERS_FILE = ".client-users.sqlite3"
 current_recorder = ContextVar("current_recorder", default=None)
-LOGIN = """<!doctype html>
+AUTH_LAYOUT = """<!doctype html>
 <html lang="ja">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>ログイン | SpeechSummarizer</title>
-  <style>
-    :root { color-scheme: dark; font-family: system-ui, "Hiragino Kaku Gothic ProN", Meiryo, sans-serif; }
-    * { box-sizing: border-box; }
-    body {
+  <title>{title} | SpeechSummarizer</title>
+  <style nonce="{nonce}">
+    :root {{ color-scheme: dark; font-family: system-ui, "Hiragino Kaku Gothic ProN", Meiryo, sans-serif; }}
+    * {{ box-sizing: border-box; }}
+    body {{
       margin: 0; min-height: 100vh; min-height: 100svh; display: grid; place-items: center;
       padding: 24px 16px; color: #f1f6ff; background-color: #090f20;
       background-image: radial-gradient(ellipse at 16% 16%, #213f62, transparent 56%),
                         radial-gradient(ellipse at 94% 88%, #302846, transparent 54%);
-    }
-    main {
+    }}
+    main {{
       width: min(100%, 420px); padding: clamp(24px, 6vw, 42px);
       border: 1px solid #384961; border-radius: 22px; background: #121e32;
       box-shadow: 0 24px 70px #04091380;
-    }
-    .brand { display: flex; gap: 9px; align-items: center; color: #b1dfff; font-weight: 650; }
-    .wave { display: inline-flex; gap: 3px; align-items: center; height: 24px; }
-    .wave i { width: 3px; height: 9px; border-radius: 4px; background: currentColor; }
-    .wave i:nth-child(2) { height: 18px; }
-    .wave i:nth-child(3) { height: 24px; }
-    .wave i:nth-child(4) { height: 14px; }
-    h1 { margin: 28px 0 22px; font-size: 1.8rem; line-height: 1.3; }
-    form, label { display: grid; gap: 18px; }
-    label { gap: 8px; font-size: .9rem; font-weight: 600; color: #d9e4f1; }
-    input, button { width: 100%; min-height: 46px; border-radius: 10px; font: inherit; }
-    input { padding: 9px 12px; border: 1px solid #586a82; background: #0c1627; color: #fff; font-size: 1rem; }
-    button { border: 0; background: #9edaff; color: #102238; font-weight: 700; cursor: pointer; }
-    button:hover { background: #b6e4ff; }
-    :is(input, button):focus-visible { outline: 3px solid #8cd6ff; outline-offset: 3px; }
-    .error { margin: 0; border-left: 3px solid #ffa9a2; padding: 10px 12px;
-             border-radius: 4px; background: #40282f; color: #ffe2de; font-size: .9rem; }
-    footer { margin-top: 24px; padding-top: 16px; border-top: 1px solid #33435a;
-             color: #b6c4d6; font-size: .8rem; }
+    }}
+    .brand {{ display: flex; gap: 9px; align-items: center; color: #b1dfff; font-weight: 650; }}
+    .wave {{ display: inline-flex; gap: 3px; align-items: center; height: 24px; }}
+    .wave i {{ width: 3px; height: 9px; border-radius: 4px; background: currentColor; }}
+    .wave i:nth-child(2) {{ height: 18px; }}
+    .wave i:nth-child(3) {{ height: 24px; }}
+    .wave i:nth-child(4) {{ height: 14px; }}
+    h1 {{ margin: 28px 0 22px; font-size: 1.8rem; line-height: 1.3; }}
+    form, label {{ display: grid; gap: 18px; }}
+    label {{ gap: 8px; font-size: .9rem; font-weight: 600; color: #d9e4f1; }}
+    input, button {{ width: 100%; min-height: 46px; border-radius: 10px; font: inherit; }}
+    input {{ padding: 9px 12px; border: 1px solid #586a82; background: #0c1627; color: #fff; font-size: 1rem; }}
+    button {{ border: 0; background: #9edaff; color: #102238; font-weight: 700; cursor: pointer; }}
+    button:hover {{ background: #b6e4ff; }}
+    :is(input, button, a):focus-visible {{ outline: 3px solid #8cd6ff; outline-offset: 3px; }}
+    .error {{ margin: 0; border-left: 3px solid #ffa9a2; padding: 10px 12px;
+             border-radius: 4px; background: #40282f; color: #ffe2de; font-size: .9rem; }}
+    footer {{ margin-top: 24px; padding-top: 16px; border-top: 1px solid #33435a;
+             color: #b6c4d6; font-size: .8rem; }}
+    .hint {{ color: #b6c4d6; font-size: .9rem; line-height: 1.65; }}
+    label small {{ color: #b6c4d6; font-weight: 400; }}
+    .qr {{ display: block; max-width: 100%; height: auto; margin: 20px auto; border-radius: 8px; }}
+    .success {{ padding: 14px; border-radius: 8px; background: #153837; color: #c5f5df; line-height: 1.6; }}
+    footer a {{ color: #b1dfff; font-size: .9rem; text-underline-offset: 4px; }}
   </style>
 </head>
 <body>
@@ -79,23 +84,28 @@ LOGIN = """<!doctype html>
       <span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
       SpeechSummarizer
     </div>
-    <h1>ログイン</h1>
-    <form method="post" action="/login">
-      <!-- login-message -->
-      <label>ユーザー名<input name="username" autocomplete="username" required autofocus></label>
-      <label>パスワード<input name="password" type="password" autocomplete="current-password" required></label>
-      <label>認証アプリの6桁コード（登録済みの方）<input name="otp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"></label>
-      <button type="submit">ログイン</button>
-    </form>
-    <footer>認証は当日限りです（サーバー時刻の午前0時まで）。</footer>
+    <h1>{title}</h1>
+    {content}
+    <footer>{footer}</footer>
   </main>
 </body>
 </html>"""
 
 
+LOGIN_FORM = """<form method="post" action="/login">
+      <!-- login-message -->
+      <label>ユーザー名<input name="username" autocomplete="username" required autofocus></label>
+      <label>パスワード<input name="password" type="password" autocomplete="current-password" required></label>
+      <label>認証アプリの6桁コード（登録済みの方）<input name="otp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"></label>
+      <button type="submit">ログイン</button>
+    </form>"""
+
+
 def login_page(message="", status_code=200):
     alert = f'<p class="error" role="alert">{escape(message)}</p>' if message else ""
-    return HTMLResponse(LOGIN.replace("<!-- login-message -->", alert), status_code)
+    return HTMLResponse(AUTH_LAYOUT.format(title="ログイン", nonce=secrets.token_urlsafe(16),
+                                           content=LOGIN_FORM.replace("<!-- login-message -->", alert),
+                                           footer="認証は当日限りです（サーバー時刻の午前0時まで）。"), status_code)
 
 
 def digest(password, salt):
@@ -108,7 +118,7 @@ def next_midnight(now):
 
 
 VIEW_ROUTES = re.compile(
-    r"/(?:|static/(?:viewer\.js|style\.css)|api/(?:sessions/basic|session/[^/]+|"
+    r"/(?:|memo|static/(?:viewer\.js|account\.js|style\.css)|api/(?:sessions(?:/basic)?|patient/[^/]+/sessions|session/[^/]+|"
     r"llm/history(?:/item/[^/]+)?|memos(?:/[^/]+)?))"
 )
 ROLES = {"viewer", "doctor"}
@@ -175,7 +185,7 @@ def set_role(directory, username, role):
         write_event(db, os_user.getuser(), "set_role", f"{username} {role}", 200)
 
 
-def set_password(directory, username, password, role="viewer", *, create_only=False):
+def set_password(directory, username, password, role="viewer", *, create_only=False, actor=None):
     if role is not None and role not in ROLES:
         raise ValueError("権限は viewer または doctor を指定してください")
     username = username.strip()
@@ -201,7 +211,7 @@ def set_password(directory, username, password, role="viewer", *, create_only=Fa
             role = row[0] if row else "viewer"
         db.execute("INSERT OR REPLACE INTO user_roles VALUES (?, ?)", (username, role))
         db.execute("INSERT OR REPLACE INTO users VALUES (?, ?, ?)", (username, salt, hashed))
-        write_event(db, os_user.getuser(), "set_account", f"{username} {role}", 200)
+        write_event(db, actor or os_user.getuser(), "set_account", f"{username} {role}", 200)
 
 
 def new_totp_secret():
@@ -357,19 +367,42 @@ class ClientAuth:
                             httponly=True, samesite="strict")
         return response
 
-    async def enrollment(self, scope, receive, user):
-        def page(content, status=200):
-            return HTMLResponse('<!doctype html><html lang="ja"><meta charset="utf-8">'
-                                '<meta name="viewport" content="width=device-width,initial-scale=1">'
-                                '<title>二要素認証</title><main><h1>二要素認証</h1>'
-                                + content + '<p><a href="/">戻る</a></p></main></html>', status,
-                                headers={"Content-Security-Policy": "default-src 'none'; img-src data:; form-action 'self'; frame-ancestors 'none'"})
-        if totp_state(self.path, user)[0]:
-            return page("二要素認証は有効です。端末を紛失した場合は管理者に連絡してください。")
+    async def account_settings(self, scope, receive, user):
+        password_change = scope["path"] == "/account/password"
+        title = "パスワード変更" if password_change else "二要素認証"
+        enabled = totp_state(self.path, user)[0]
+
+        def page(content, status=200, *, complete=False):
+            nonce = secrets.token_urlsafe(16)
+            footer = '<a href="/">診療画面へ戻る</a>'
+            if complete or status == 401:
+                footer = '<a href="/login">ログイン画面へ</a>'
+            elif status >= 400:
+                footer = f'<a href="{scope["path"]}">入力画面に戻る</a>'
+            if complete:
+                content = f'<p class="success" role="status">{content}</p>'
+            elif status >= 400:
+                content = f'<p class="error" role="alert">{content}</p>'
+            html = AUTH_LAYOUT.format(title=title, nonce=nonce, content=content, footer=footer)
+            policy = (f"default-src 'none'; style-src 'nonce-{nonce}'; img-src data:; "
+                      "form-action 'self'; frame-ancestors 'none'")
+            return HTMLResponse(html, status, headers={"Content-Security-Policy": policy})
+
         if scope["method"] == "GET":
-            return page('<form method="post"><label>現在のパスワード <input type="password" '
-                        'name="password" autocomplete="current-password" required></label>'
-                        '<button>登録用QRコードを表示</button></form>')
+            fields = ('<label>現在のパスワード <input type="password" name="password" '
+                      'autocomplete="current-password" required></label>')
+            if enabled:
+                fields += ('<label>現在の認証コード <input name="otp" pattern="[0-9]{6}" '
+                           'inputmode="numeric" autocomplete="one-time-code" required></label>')
+            if password_change:
+                fields += ('<label>新しいパスワード <input type="password" name="new_password" '
+                           'autocomplete="new-password" minlength="4" required><small>4文字以上で入力してください。</small></label>')
+            action = title if password_change else ("二要素認証を無効化" if enabled else "登録用QRコードを表示")
+            note = ""
+            if not password_change:
+                state = "有効" if enabled else "無効"
+                note = f'<p class="hint">二要素認証は現在{state}です。</p>'
+            return page(f'{note}<form method="post">{fields}<button>{action}</button></form>')
         token = self.token
         body = bytearray()
         async for chunk in Request(scope, receive).stream():
@@ -379,23 +412,35 @@ class ClientAuth:
         fields = parse_qs(body.decode(errors="replace"))
         if token != self.token or time.time() >= self.expires:
             return page("ログインし直してください", 401)
-        if "password" in fields:
+        if password_change or enabled or "password" in fields:
             now = time.monotonic()
             while self.attempts and now - self.attempts[0] >= 60:
                 self.attempts.popleft()
             if len(self.attempts) >= 5:
                 return page("1分後に再試行してください", 429)
             self.attempts.append(now)
-            revision = await asyncio.to_thread(authenticate, self.path, user, fields["password"][0], "")
+            revision = await asyncio.to_thread(authenticate, self.path, user, fields.get("password", [""])[0],
+                                               fields.get("otp", [""])[0])
             if revision is None or token != self.token or revision != self.revision:
                 return page("本人確認に失敗しました", 403)
+            if password_change or enabled:
+                try:
+                    if password_change:
+                        set_password(self.path.parent, user, fields.get("new_password", [""])[0], role=None,
+                                     actor=user)
+                    else:
+                        configure_totp(self.path.parent, user, actor=user)
+                except ValueError as exc:
+                    return page(escape(str(exc)), 400)
+                self.revoke()
+                return page("変更しました。再ログインしてください。", complete=True)
             secret = new_totp_secret()
             self.pending_factor = (secret, time.monotonic() + 300)
             qr = enrollment_qr(user, secret)
-            return page(f'<p>Google AuthenticatorでQRコードを読み取ってください。</p>'
-                        f'<img alt="登録用QRコード" src="data:image/png;base64,{qr}">'
+            return page('<p class="hint">認証アプリでQRコードを読み取り、5分以内に6桁の確認コードを入力してください。</p>'
+                        f'<img class="qr" alt="登録用QRコード" src="data:image/png;base64,{qr}">'
                         '<form method="post"><label>確認コード <input name="code" pattern="[0-9]{6}" '
-                        'inputmode="numeric" required></label><button>有効化</button></form>')
+                        'inputmode="numeric" autocomplete="one-time-code" maxlength="6" required></label><button>有効化</button></form>')
         pending, self.pending_factor = self.pending_factor, None
         if not pending or time.monotonic() >= pending[1]:
             return page("登録を最初からやり直してください", 400)
@@ -404,7 +449,7 @@ class ClientAuth:
         except ValueError as exc:
             return page(escape(str(exc)) + "。登録を最初からやり直してください。", 400)
         self.revoke()
-        return page("登録しました。次に表示されるコードで再ログインしてください。")
+        return page("登録しました。次に表示されるコードで再ログインしてください。", complete=True)
 
     async def websocket(self, scope, receive, send):
         worker = asyncio.create_task(self.app(scope, receive, send))
@@ -465,8 +510,10 @@ class ClientAuth:
         elif not valid:
             response = (RedirectResponse("/login", 303) if method == "GET" and
                         "text/html" in conn.headers.get("accept", "") else JSONResponse({"error": "login required"}, 401))
-        elif path == "/account/totp" and method in {"GET", "POST"}:
-            response = await self.enrollment(scope, receive, user)
+        elif path == "/account/me" and method == "GET":
+            response = JSONResponse({"username": user, "role": role, "totp_enabled": bool(totp_state(self.path, user)[0])})
+        elif path in {"/account/totp", "/account/password"} and method in {"GET", "POST"}:
+            response = await self.account_settings(scope, receive, user)
         elif path == "/logout" and method == "POST":
             audit(self.path, user, "logout", "", 303)
             self.revoke()

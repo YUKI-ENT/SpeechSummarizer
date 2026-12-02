@@ -31,6 +31,7 @@ from session_store import SessionIndex, parse_session_name, decode_chart_id
 from client_auth import ClientAuth, USERS_FILE, current_recorder, server_host
 import numpy as np
 from fastapi import Depends, FastAPI, WebSocket, WebSocketDisconnect, Body, Request
+from starlette.requests import HTTPConnection
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 from tools.analysis_tools.app import app as analysis_tools_app
@@ -1759,7 +1760,9 @@ async def dyna_watch_task():
 # -------------------------
 STATIC_DIR = resolve_relpath("static")
 
-async def identify_audit_target(request: Request):
+async def identify_audit_target(request: HTTPConnection):
+    if not isinstance(request, Request):
+        return
     if request.method != "POST" or not request.url.path.startswith("/api/"):
         return
     target = request.scope.get("audit_target")

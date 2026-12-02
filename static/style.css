@@ -1362,14 +1362,53 @@ body.log-shown .log-card {
 #btnAutoRecording[aria-checked="false"] { background: rgba(255, 255, 255, 0.05); color: var(--muted); }
 #btnAutoRecording[aria-checked="true"] { background: #166534; border-color: #15803d; color: #fff; }
 
-.viewer .viewer-record {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
 .viewer .sidebar-item {
-  width: 100%;
-  color: inherit;
-  font: inherit;
+  width: calc(100% - 12px);
+  color: var(--txt);
+  background: transparent;
+  border: 1px solid transparent;
   text-align: left;
 }
+
+.viewer .sidebar-item:hover,
+.viewer .sidebar-item--current {
+  background: #253d55;
+  border-color: #5686ac;
+}
+
+.viewer .sidebar-patient-info:empty { display: none; }
+
+.account-menu { position: relative; margin-left: auto; min-width: 0; }
+.account-menu summary {
+  display: list-item;
+  max-width: 15ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.account-panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: max-content;
+  padding: 8px;
+  background: #192332;
+  border: 1px solid #53667c;
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+}
+.account-panel > *, .account-panel button { display: block; }
+.account-panel span, .account-panel a, .account-panel button { padding: 8px 12px; }
+.account-role { color: var(--muted); }
+.account-panel a, .account-panel button {
+  width: 100%;
+  color: var(--txt);
+  background: transparent;
+  border: 0;
+  font: inherit;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+.account-panel a:hover, .account-panel button:hover { background: #33475f; }

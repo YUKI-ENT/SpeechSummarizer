@@ -21,11 +21,18 @@
     </div>
 
     <div class="nav-right">
-      <span id="recorderName"></span>
-      <a href="/account/totp">二要素認証</a>
-      <form method="post" action="/logout"><button class="btn btn-sm">ログアウト</button></form>
+
       <div class="pill">level: <span id="level">-</span> dBFS</div>
       <a href="/" id="btnBack" class="btn btn-sm nav-link-btn">診療画面へ戻る</a>
+      <details class="account-menu">
+        <summary class="btn btn-sm">アカウント</summary>
+        <div class="account-panel">
+          <span class="account-role"></span>
+          <a href="/account/password">パスワード変更</a>
+          <a href="/account/totp">二要素認証</a>
+          <form method="post" action="/logout"><button>ログアウト</button></form>
+        </div>
+      </details>
     </div>
   </div>
 
@@ -115,5 +122,6 @@
 
   <div id="memoToast" class="memo-toast" role="status" aria-live="polite"></div>
   <script src="/static/memo.js?v=20260829d"></script>
+  <script src="/static/account.js"></script>
 </body>
 </html>

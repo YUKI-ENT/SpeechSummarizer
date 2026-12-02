@@ -39,8 +39,7 @@ class ChartBranchTests(unittest.IsolatedAsyncioTestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    @contextlib.asynccontextmanager
-    async def authenticated_client(self):
+    def clinical_app(self):
         from client_auth import ClientAuth, set_password
         from starlette.middleware import Middleware
 
@@ -51,12 +50,35 @@ class ChartBranchTests(unittest.IsolatedAsyncioTestCase):
             Middleware(ClientAuth, cfg={}, directory=self.root) if item.cls is ClientAuth else item
             for item in application.user_middleware
         ]
-        transport = httpx.ASGITransport(app=application)
+        return application
+
+    @contextlib.asynccontextmanager
+    async def authenticated_client(self):
+        transport = httpx.ASGITransport(app=self.clinical_app())
         async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
             login = await client.post("/login", data={"username": "記録者A", "password": "test-client-password"},
                                       headers={"Origin": "http://localhost"})
             self.assertEqual(login.status_code, 303)
             yield client
+
+    def test_authenticated_websocket_and_http_audit(self):
+        from starlette.testclient import TestClient
+        from client_auth import recent_audit
+
+        origin = {"Origin": "http://localhost"}
+        client = TestClient(self.clinical_app(), base_url="http://localhost")
+        self.addCleanup(client.close)
+        login = client.post("/login", headers=origin, follow_redirects=False,
+                            data={"username": "記録者A", "password": "test-client-password"})
+        self.assertEqual(login.status_code, 303)
+        with client.websocket_connect("ws://localhost/ws", headers=origin) as ws:
+            status = ws.receive_json()
+            self.assertEqual(status["msg"], "connected")
+            self.assertEqual(status["recorded_by"], "記録者A")
+        response = client.post("/api/patient/switch", headers=origin, json={"patient_id": "12345"})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(any("patient_id=12345" in target and status == 200
+                            for _, _, _, target, status in recent_audit(self.root)))
 
     async def test_branch_switch_creates_separate_session_and_return_resumes_exact_branch(self):
         app_module.new_session("12345")
