@@ -1,8 +1,17 @@
 """Named-user browser authentication for the clinical server."""
 import asyncio
+import base64
+import io
+import qrcode
+from qrcode.image.pure import PyPNGImage
+from urllib.parse import quote, urlencode
+import os
 import hashlib
 import hmac
 import ipaddress
+import argparse
+import getpass as os_user
+import re
 import secrets
 import sqlite3
 import time
@@ -14,6 +23,10 @@ from getpass import getpass
 from html import escape
 from pathlib import Path
 from urllib.parse import parse_qs
+
+from cryptography.fernet import Fernet
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.twofactor.hotp import HOTP
 
 from starlette.requests import HTTPConnection, Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -71,6 +84,7 @@ LOGIN = """<!doctype html>
       <!-- login-message -->
       <label>ユーザー名<input name="username" autocomplete="username" required autofocus></label>
       <label>パスワード<input name="password" type="password" autocomplete="current-password" required></label>
+      <label>認証アプリの6桁コード（登録済みの方）<input name="otp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"></label>
       <button type="submit">ログイン</button>
     </form>
     <footer>認証は当日限りです（サーバー時刻の午前0時まで）。</footer>
@@ -93,7 +107,77 @@ def next_midnight(now):
     return datetime.combine(tomorrow, day_time.min).timestamp()
 
 
-def set_password(directory, username, password):
+VIEW_ROUTES = re.compile(
+    r"/(?:|memo|static/viewer\.js|api/(?:sessions/basic|session/[^/]+|"
+    r"llm/history(?:/item/[^/]+)?|memos(?:/[^/]+)?))"
+)
+ROLES = {"viewer", "doctor"}
+
+
+def role_for(path, username):
+    with closing(sqlite3.connect(path)) as db:
+        row = db.execute("SELECT role FROM user_roles WHERE username=?", (username,)).fetchone()
+    return row[0] if row else "viewer"
+
+
+def prepare_roles(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS totp (
+        username TEXT PRIMARY KEY, secret BLOB, last_step INTEGER NOT NULL,
+        revision INTEGER NOT NULL)""")
+    db.execute("CREATE TABLE IF NOT EXISTS user_roles (username TEXT PRIMARY KEY, role TEXT NOT NULL)")
+
+
+def write_event(db, username, operation, target, status):
+    db.execute("""CREATE TABLE IF NOT EXISTS audit (
+        at TEXT, username TEXT, operation TEXT, target TEXT, status INTEGER)""")
+    db.execute("INSERT INTO audit VALUES (?, ?, ?, ?, ?)",
+               (datetime.now(timezone.utc).isoformat(), username, operation, target, status))
+
+
+def audit(path, username, operation, target, status):
+    with closing(sqlite3.connect(path)) as db, db:
+        write_event(db, username, operation, target, status)
+
+
+def list_user_roles(directory):
+    path = directory / USERS_FILE
+    if not path.is_file():
+        return {}
+    with closing(sqlite3.connect(path)) as db, db:
+        prepare_roles(db)
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='users'").fetchone():
+            return {}
+        return dict(db.execute("""
+            SELECT u.username, COALESCE(r.role, 'viewer')
+            FROM users u LEFT JOIN user_roles r ON r.username = u.username
+            ORDER BY u.username
+        """))
+
+
+def recent_audit(directory):
+    path = directory / USERS_FILE
+    if not path.is_file():
+        return []
+    with closing(sqlite3.connect(path)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='audit'").fetchone():
+            return []
+        return db.execute("SELECT at,username,operation,target,status FROM audit ORDER BY rowid DESC LIMIT 500").fetchall()
+
+
+def set_role(directory, username, role):
+    if role not in ROLES or not (directory / USERS_FILE).is_file():
+        raise ValueError("登録済みユーザーと有効な権限を指定してください")
+    with closing(sqlite3.connect(directory / USERS_FILE)) as db, db:
+        prepare_roles(db)
+        if not db.execute("SELECT 1 FROM users WHERE username=?", (username,)).fetchone():
+            raise ValueError("未登録のユーザーです")
+        db.execute("INSERT OR REPLACE INTO user_roles VALUES (?, ?)", (username, role))
+        write_event(db, os_user.getuser(), "set_role", f"{username} {role}", 200)
+
+
+def set_password(directory, username, password, role="viewer", *, create_only=False):
+    if role is not None and role not in ROLES:
+        raise ValueError("権限は viewer または doctor を指定してください")
     username = username.strip()
     if not username or len(username) > 64 or not username.isprintable():
         raise ValueError("ユーザー名は印刷可能な文字で1～64文字にしてください")
@@ -104,17 +188,112 @@ def set_password(directory, username, password):
     path = directory / USERS_FILE
     path.touch(mode=0o600, exist_ok=True)
     with closing(sqlite3.connect(path)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
         db.execute("CREATE TABLE IF NOT EXISTS users (username TEXT PRIMARY KEY, salt BLOB, digest BLOB)")
+        prepare_roles(db)
+        exists = db.execute("SELECT 1 FROM users WHERE username=?", (username,)).fetchone()
+        if create_only and exists:
+            raise ValueError("このユーザー名は登録済みです")
+        if role is None:
+            if not exists:
+                raise ValueError("未登録のユーザーです")
+            row = db.execute("SELECT role FROM user_roles WHERE username=?", (username,)).fetchone()
+            role = row[0] if row else "viewer"
+        db.execute("INSERT OR REPLACE INTO user_roles VALUES (?, ?)", (username, role))
         db.execute("INSERT OR REPLACE INTO users VALUES (?, ?, ?)", (username, salt, hashed))
+        write_event(db, os_user.getuser(), "set_account", f"{username} {role}", 200)
 
 
-def verify_credentials(path, username, password):
-    if not path.is_file() or len(password.encode()) > 256:
-        return False
+def new_totp_secret():
+    return base64.b32encode(secrets.token_bytes(20)).decode("ascii")
+
+
+def enrollment_qr(username, secret):
+    label = "SpeechSummarizer:" + quote(username, safe="")
+    query = urlencode({"secret": secret, "issuer": "SpeechSummarizer"})
+    qr = qrcode.make(f"otpauth://totp/{label}?{query}", image_factory=PyPNGImage, box_size=4)
+    output = io.BytesIO()
+    qr.save(output)
+    return base64.b64encode(output.getvalue()).decode("ascii")
+
+
+def totp_cipher(directory, create=False):
+    key_path = directory / ".client-totp.key"
+    if create:
+        try:
+            fd = os.open(key_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0), 0o600)
+        except FileExistsError:
+            pass
+        else:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(Fernet.generate_key())
+    return Fernet(key_path.read_bytes())
+
+
+def matching_step(secret, code, last_step):
+    if not re.fullmatch(r"[0-9]{6}", code):
+        return None
+    generator = HOTP(base64.b32decode(secret), 6, hashes.SHA1())
+    now = int(time.time()) // 30
+    for step in (now, now - 1, now + 1):
+        if step > last_step and hmac.compare_digest(generator.generate(step), code.encode("ascii")):
+            return step
+    return None
+
+
+def totp_state(path, username):
     with closing(sqlite3.connect(path)) as db:
-        row = db.execute("SELECT salt, digest FROM users WHERE username = ?", (username,)).fetchone()
-    salt, expected = row or (bytes(16), bytes(64))
-    return hmac.compare_digest(digest(password, salt), expected) and row is not None
+        row = db.execute("SELECT secret IS NOT NULL, revision FROM totp WHERE username=?", (username,)).fetchone()
+    return row or (False, 0)
+
+
+def configure_totp(directory, username, secret=None, code="", *, actor=None):
+    path = directory / USERS_FILE
+    if not path.is_file():
+        raise ValueError("未登録のユーザーです")
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        prepare_roles(db)
+        if not db.execute("SELECT 1 FROM users WHERE username=?", (username,)).fetchone():
+            raise ValueError("未登録のユーザーです")
+        row = db.execute("SELECT secret IS NOT NULL, revision FROM totp WHERE username=?", (username,)).fetchone()
+        enabled, revision = row or (False, 0)
+        encrypted, step = None, -1
+        if secret is not None:
+            if enabled:
+                raise ValueError("登録済みです。再登録するには先に解除してください")
+            step = matching_step(secret, code, -1)
+            if step is None:
+                raise ValueError("コードを確認できません。時刻と入力を確認してください")
+            existing_secrets = db.execute("SELECT 1 FROM totp WHERE secret IS NOT NULL LIMIT 1").fetchone()
+            encrypted = totp_cipher(directory, create=not existing_secrets).encrypt(secret.encode("ascii"))
+        elif not enabled:
+            raise ValueError("二要素認証は登録されていません")
+        db.execute("INSERT OR REPLACE INTO totp VALUES (?, ?, ?, ?)", (username, encrypted, step, revision + 1))
+        write_event(db, actor or os_user.getuser(), "totp_enable" if encrypted else "totp_disable", username, 200)
+
+
+def authenticate(path, username, password, code):
+    if not path.is_file() or len(password.encode()) > 256:
+        return None
+    with closing(sqlite3.connect(path)) as db, db:
+        query = "SELECT salt, digest FROM users WHERE username=?"
+        row = db.execute(query, (username,)).fetchone()
+        salt, expected = row or (bytes(16), bytes(64))
+        if not hmac.compare_digest(digest(password, salt), expected) or row is None:
+            return None
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute(query, (username,)).fetchone() != row:
+            return None
+        factor = db.execute("SELECT secret,last_step,revision FROM totp WHERE username=?", (username,)).fetchone()
+        encrypted, last_step, revision = factor or (None, -1, 0)
+        if encrypted is not None:
+            secret = totp_cipher(path.parent).decrypt(encrypted)
+            step = matching_step(secret, code, last_step)
+            if step is None:
+                return None
+            db.execute("UPDATE totp SET last_step=? WHERE username=?", (step, username))
+        return revision
 
 
 def server_host(cfg):
@@ -132,13 +311,17 @@ class ClientAuth:
         self.local_hosts = {"localhost", "127.0.0.1", "::1", server_host(cfg)}
         self.name = "__Host-speech_session" if self.secure else "speech_session"
         self.path = directory / USERS_FILE
+        with closing(sqlite3.connect(self.path)) as db, db:
+            prepare_roles(db)
         self.username = None
         self.token = ""
         self.expires = 0
         self.revoked = asyncio.Event()
         self.attempts = deque()
+        self.pending_factor = None
 
     def revoke(self):
+        self.pending_factor = None
         self.username = None
         self.token = ""
         self.revoked.set()
@@ -158,17 +341,70 @@ class ClientAuth:
         fields = parse_qs(body.decode(errors="replace"))
         username = fields.get("username", [""])[0].strip()
         password = fields.get("password", [""])[0]
-        if not await asyncio.to_thread(verify_credentials, self.path, username, password):
-            return login_page("ユーザー名またはパスワードが違います", 401)
+        revision = await asyncio.to_thread(authenticate, self.path, username, password, fields.get("otp", [""])[0])
+        if revision is None:
+            audit(self.path, username, "login", "", 401)
+            return login_page("ユーザー名・パスワード・認証コードを確認してください", 401)
         self.revoke()
         self.revoked = asyncio.Event()
+        audit(self.path, username, "login", "", 303)
         self.token = secrets.token_urlsafe(32)
+        self.revision = revision
         self.username = username
         self.expires = next_midnight(time.time())
         response = RedirectResponse("/", 303)
         response.set_cookie(self.name, self.token, expires=datetime.fromtimestamp(self.expires, timezone.utc), secure=self.secure,
                             httponly=True, samesite="strict")
         return response
+
+    async def enrollment(self, scope, receive, user):
+        def page(content, status=200):
+            return HTMLResponse('<!doctype html><html lang="ja"><meta charset="utf-8">'
+                                '<meta name="viewport" content="width=device-width,initial-scale=1">'
+                                '<title>二要素認証</title><main><h1>二要素認証</h1>'
+                                + content + '<p><a href="/">戻る</a></p></main></html>', status,
+                                headers={"Content-Security-Policy": "default-src 'none'; img-src data:; form-action 'self'; frame-ancestors 'none'"})
+        if totp_state(self.path, user)[0]:
+            return page("二要素認証は有効です。端末を紛失した場合は管理者に連絡してください。")
+        if scope["method"] == "GET":
+            return page('<form method="post"><label>現在のパスワード <input type="password" '
+                        'name="password" autocomplete="current-password" required></label>'
+                        '<button>登録用QRコードを表示</button></form>')
+        token = self.token
+        body = bytearray()
+        async for chunk in Request(scope, receive).stream():
+            if len(body) + len(chunk) > 4096:
+                return page("入力が長すぎます", 413)
+            body.extend(chunk)
+        fields = parse_qs(body.decode(errors="replace"))
+        if token != self.token or time.time() >= self.expires:
+            return page("ログインし直してください", 401)
+        if "password" in fields:
+            now = time.monotonic()
+            while self.attempts and now - self.attempts[0] >= 60:
+                self.attempts.popleft()
+            if len(self.attempts) >= 5:
+                return page("1分後に再試行してください", 429)
+            self.attempts.append(now)
+            revision = await asyncio.to_thread(authenticate, self.path, user, fields["password"][0], "")
+            if revision is None or token != self.token or revision != self.revision:
+                return page("本人確認に失敗しました", 403)
+            secret = new_totp_secret()
+            self.pending_factor = (secret, time.monotonic() + 300)
+            qr = enrollment_qr(user, secret)
+            return page(f'<p>Google AuthenticatorでQRコードを読み取ってください。</p>'
+                        f'<img alt="登録用QRコード" src="data:image/png;base64,{qr}">'
+                        '<form method="post"><label>確認コード <input name="code" pattern="[0-9]{6}" '
+                        'inputmode="numeric" required></label><button>有効化</button></form>')
+        pending, self.pending_factor = self.pending_factor, None
+        if not pending or time.monotonic() >= pending[1]:
+            return page("登録を最初からやり直してください", 400)
+        try:
+            configure_totp(self.path.parent, user, pending[0], fields.get("code", [""])[0], actor=user)
+        except ValueError as exc:
+            return page(escape(str(exc)) + "。登録を最初からやり直してください。", 400)
+        self.revoke()
+        return page("登録しました。次に表示されるコードで再ログインしてください。")
 
     async def websocket(self, scope, receive, send):
         worker = asyncio.create_task(self.app(scope, receive, send))
@@ -198,11 +434,24 @@ class ClientAuth:
         cookie = conn.cookies.get(self.name, "")
         valid = bool(self.token and time.time() < self.expires and
                      hmac.compare_digest(cookie.encode(), self.token.encode()))
+        if valid and totp_state(self.path, self.username)[1] != self.revision:
+            self.revoke()
+            valid = False
+        user = self.username if valid else None
+        role = role_for(self.path, user) if valid else None
+        path = scope["path"]
         if ws:
-            if valid and trusted and origin_ok:
+            permitted = valid and trusted and origin_ok and role == "doctor"
+            audit(self.path, user, "websocket", path, 101 if permitted else 403)
+            if permitted:
                 token = current_recorder.set(self.username)
                 try:
-                    return await self.websocket(scope, receive, send)
+                    async def receive_audio():
+                        event = await receive()
+                        if role_for(self.path, user) != "doctor" or totp_state(self.path, user)[1] != self.revision:
+                            return {"type": "websocket.disconnect", "code": 1008}
+                        return event
+                    return await self.websocket(scope, receive_audio, send)
                 finally:
                     current_recorder.reset(token)
             return await send({"type": "websocket.close", "code": 1008})
@@ -216,13 +465,31 @@ class ClientAuth:
         elif not valid:
             response = (RedirectResponse("/login", 303) if method == "GET" and
                         "text/html" in conn.headers.get("accept", "") else JSONResponse({"error": "login required"}, 401))
+        elif path == "/account/totp" and method in {"GET", "POST"}:
+            response = await self.enrollment(scope, receive, user)
         elif path == "/logout" and method == "POST":
+            audit(self.path, user, "logout", "", 303)
             self.revoke()
             response = RedirectResponse("/login", 303)
             response.delete_cookie(self.name, secure=self.secure, httponly=True, samesite="strict")
+        elif role != "doctor" and not (
+            method in {"GET", "HEAD"} and VIEW_ROUTES.fullmatch(path)
+        ):
+            audit(self.path, user, method, path, 403)
+            response = JSONResponse({"error": "閲覧権限ではこの操作はできません"}, 403)
         else:
+            scope["clinical_role"] = role
+            identifiers = scope["audit_target"] = {}
             async def private_send(message):
                 if message["type"] == "http.response.start":
+                    if path.startswith("/api/"):
+                        target = path
+                        for key in ("patient_id", "session"):
+                            if key in conn.query_params:
+                                target += f" {key}={conn.query_params[key][:256]}"
+                        for key, value in identifiers.items():
+                            target += f" {key}={value}"
+                        audit(self.path, user, method, target, message["status"])
                     message["headers"] = list(message["headers"]) + [(b"cache-control", b"no-store"),
                                                                      (b"x-frame-options", b"DENY")]
                 await send(message)
@@ -237,8 +504,37 @@ class ClientAuth:
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    options = parser.add_mutually_exclusive_group()
+    options.add_argument("--audit", action="store_true", help="直近500件の監査ログを表示")
+    options.add_argument("--role", nargs=2, metavar=("USER", "ROLE"), help="既存ユーザーの権限を変更")
+    options.add_argument("--totp-enable", metavar="USER", help="認証アプリを登録")
+    options.add_argument("--totp-disable", metavar="USER", help="紛失時などに二要素認証を解除")
+    args = parser.parse_args()
+    directory = Path(__file__).resolve().parent
+    if args.totp_enable or args.totp_disable:
+        try:
+            if args.totp_enable:
+                secret = new_totp_secret()
+                print("認証アプリに時間ベースの設定キーとして入力:", secret)
+                configure_totp(directory, args.totp_enable, secret, getpass("確認用の6桁コード: "))
+                print("登録しました。次のコードからログインできます。")
+            elif input(f"{args.totp_disable} の二要素認証を解除しますか？ [y/N] ").lower() == "y":
+                configure_totp(directory, args.totp_disable)
+                print("解除しました")
+        except (ValueError, OSError) as exc:
+            raise SystemExit(str(exc))
+        raise SystemExit()
+    if args.audit:
+        for event in recent_audit(directory):
+            print(*event, sep="\t")
+        raise SystemExit()
+    if args.role:
+        set_role(directory, *args.role)
+        raise SystemExit()
     username = input("ユーザー名（既存ユーザーはパスワードを更新）: ")
     value = getpass("新しいパスワード（4文字以上、数字のみでも可）: ")
     if value != getpass("確認: "):
         raise SystemExit("入力が一致しません")
-    set_password(Path(__file__).resolve().parent, username, value)
+    role = input("権限 viewer（閲覧）/ doctor（医師） [viewer]: ").strip() or "viewer"
+    set_password(Path(__file__).resolve().parent, username, value, role)

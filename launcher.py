@@ -366,7 +366,8 @@ class LauncherApp:
         row = 0
         self.host_box = self._add_choice(parent, "host", "待受IPアドレス", ("host",), [], row=row)
         row += 1
-        ttk.Button(parent, text="ログインユーザーを登録・更新", command=self.set_client_password).grid(row=row, column=0, sticky="w")
+        ttk.Button(parent, text="監査ログ", command=self.show_audit).grid(row=row, column=1, sticky="w")
+        ttk.Button(parent, text="ユーザーと利用権限", command=self.set_client_password).grid(row=row, column=0, sticky="w")
         row += 1
         self._add_entry(parent, "port", "Port", ("port",), kind="int", row=row, width=12)
         row += 1
@@ -1918,26 +1919,123 @@ class LauncherApp:
         else:
             messagebox.showinfo("HTTPS設定", message, parent=self.root)
 
+    def show_audit(self):
+        from client_auth import recent_audit
+        window = tk.Toplevel(self.root)
+        window.title("監査ログ（最新500件・UTC）")
+        box = tk.Text(window, width=110, height=28, wrap="word")
+        box.pack(fill="both", expand=True)
+        for event in recent_audit(APP_DIR):
+            box.insert("end", "  ".join(str(value or "") for value in event) + "\n")
+        box.configure(state="disabled")
+
     def set_client_password(self):
-        from client_auth import set_password
-        username = simpledialog.askstring("ログイン設定", "ユーザー名（登録済みの場合はパスワードを更新）", parent=self.root)
-        if username is None:
-            return
-        password = simpledialog.askstring("ログイン設定", "新しいパスワード（4文字以上、数字のみでも可）", show="*", parent=self.root)
-        if password is None:
-            return
-        confirm = simpledialog.askstring("ログイン設定", "確認のため再入力してください", show="*", parent=self.root)
-        if confirm is None:
-            return
-        if confirm != password:
-            messagebox.showerror("ログイン設定", "入力が一致しません", parent=self.root)
-            return
-        try:
-            set_password(APP_DIR, username, password)
-        except (OSError, ValueError) as e:
-            messagebox.showerror("ログイン設定", str(e), parent=self.root)
-            return
-        messagebox.showinfo("ログイン設定", "保存しました。既存の接続を終了するにはサーバーを再起動してください。", parent=self.root)
+        from sqlite3 import Error as DatabaseError
+        from client_auth import USERS_FILE, configure_totp, enrollment_qr, list_user_roles, new_totp_secret, set_password, set_role, totp_state
+
+        window = tk.Toplevel(self.root)
+        window.title("ユーザーと利用権限")
+        window.transient(self.root)
+        window.grab_set()
+        panel = ttk.Frame(window, padding=16)
+        panel.pack(fill="both", expand=True)
+        listing = ttk.Treeview(panel, columns=("user", "role", "totp"), show="headings", selectmode="browse")
+        listing.heading("user", text="ユーザー名")
+        listing.heading("totp", text="二要素認証")
+        listing.heading("role", text="現在の利用権限")
+        listing.pack(fill="both", expand=True)
+        role = tk.StringVar(window, value="viewer")
+        labels = {"viewer": "一般ユーザー", "doctor": "医師"}
+        choices = ttk.LabelFrame(panel, text="選択したユーザーの利用権限", padding=8)
+        choices.pack(fill="x", pady=8)
+        ttk.Radiobutton(choices, variable=role, value="viewer",
+                        text="一般ユーザー　全患者の記録を閲覧").pack(anchor="w")
+        ttk.Radiobutton(choices, variable=role, value="doctor",
+                        text="医師　閲覧・音声記録・編集・承認・LLM送信").pack(anchor="w")
+        actions = ttk.Frame(panel)
+        actions.pack(fill="x")
+        accounts = {}
+
+        def selected():
+            rows = listing.selection()
+            return listing.set(rows[0], "user") if rows else None
+
+        def refresh(username=None):
+            accounts.clear()
+            accounts.update(list_user_roles(APP_DIR))
+            for row in listing.get_children():
+                listing.delete(row)
+            for name, value in accounts.items():
+                row = listing.insert("", "end", values=(name, labels.get(value, value),
+                                     "有効" if totp_state(APP_DIR / USERS_FILE, name)[0] else "未登録"))
+                if name == username or (username is None and not listing.selection()):
+                    listing.selection_set(row)
+                    listing.see(row)
+            for button in (apply_button, password_button, totp_button):
+                button.configure(state="normal" if accounts else "disabled")
+            role.set(accounts.get(selected(), "viewer"))
+
+        def update(action):
+            name = selected()
+            try:
+                if action == "totp":
+                    if totp_state(APP_DIR / USERS_FILE, name)[0]:
+                        if not messagebox.askyesno("二要素認証を解除", f"{name} の二要素認証を解除しますか？", parent=window):
+                            return
+                        configure_totp(APP_DIR, name)
+                    else:
+                        secret = new_totp_secret()
+                        class EnrollmentDialog(simpledialog.Dialog):
+                            def body(dialog, parent):
+                                dialog.image = tk.PhotoImage(data=enrollment_qr(name, secret), format="png")
+                                ttk.Label(parent, image=dialog.image).pack()
+                                ttk.Label(parent, text="認証アプリで読み取り、6桁のコードを入力してください").pack()
+                                dialog.entry = ttk.Entry(parent)
+                                dialog.entry.pack()
+                                return dialog.entry
+
+                            def apply(dialog):
+                                dialog.result = dialog.entry.get()
+
+                        code = EnrollmentDialog(window, title=f"{name} の二要素認証").result
+                        if code is None:
+                            return
+                        configure_totp(APP_DIR, name, secret, code)
+                        messagebox.showinfo("登録完了", "次に表示されるコードからログインできます。", parent=window)
+                elif action == "role":
+                    set_role(APP_DIR, name, role.get())
+                else:
+                    if action == "new":
+                        name = simpledialog.askstring("一般ユーザーを追加", "ユーザー名", parent=window)
+                        if name is None:
+                            return
+                        name = name.strip()
+                        if name in list_user_roles(APP_DIR):
+                            raise ValueError("このユーザー名は登録済みです")
+                    password = simpledialog.askstring("パスワード設定", "新しいパスワード（4文字以上）",
+                                                      show="*", parent=window)
+                    if password is None:
+                        return
+                    confirm = simpledialog.askstring("パスワード設定", "確認のため再入力", show="*", parent=window)
+                    if confirm is None:
+                        return
+                    if password != confirm:
+                        raise ValueError("パスワードが一致しません")
+                    set_password(APP_DIR, name, password, "viewer" if action == "new" else None,
+                                 create_only=action == "new")
+                refresh(name)
+            except (OSError, ValueError, DatabaseError) as exc:
+                messagebox.showerror("ユーザーと利用権限", str(exc), parent=window)
+
+        listing.bind("<<TreeviewSelect>>", lambda _: role.set(accounts.get(selected(), "viewer")))
+        apply_button = ttk.Button(actions, text="権限を保存", command=lambda: update("role"))
+        apply_button.pack(side="left")
+        password_button = ttk.Button(actions, text="パスワード変更", command=lambda: update("password"))
+        password_button.pack(side="left", padx=6)
+        totp_button = ttk.Button(actions, text="二要素認証の登録・解除", command=lambda: update("totp"))
+        totp_button.pack(side="left")
+        ttk.Button(actions, text="一般ユーザーを追加", command=lambda: update("new")).pack(side="right")
+        refresh()
 
     def open_browser(self) -> None:
         cfg = load_config()

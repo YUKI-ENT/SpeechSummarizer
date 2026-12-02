@@ -1,3 +1,4 @@
+import sqlite3
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -9,7 +10,7 @@ from fastapi import FastAPI, WebSocket
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from client_auth import ClientAuth, next_midnight, server_host, set_password
+from client_auth import ClientAuth, USERS_FILE, next_midnight, role_for, server_host, set_password, set_role
 
 
 class ClientAuthTest(unittest.TestCase):
@@ -17,7 +18,7 @@ class ClientAuthTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             password = "local-only-password"
-            set_password(root, "記録者A", password)
+            set_password(root, "記録者A", password, "doctor")
             app = FastAPI()
             app.add_middleware(ClientAuth, cfg={}, directory=root)
 
@@ -51,7 +52,7 @@ class ClientAuthTest(unittest.TestCase):
         self.assertEqual(next_midnight(morning), midnight)
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            set_password(root, "A", "pass-A")
+            set_password(root, "A", "pass-A", "doctor")
             app = FastAPI()
             app.add_middleware(ClientAuth, cfg={}, directory=root)
             with TestClient(app, base_url="http://localhost") as client:
@@ -73,7 +74,7 @@ class ClientAuthTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            set_password(root, "A", "pass-A")
+            set_password(root, "A", "pass-A", "doctor")
             app = FastAPI()
             app.add_middleware(ClientAuth, cfg={}, directory=root)
 
@@ -91,6 +92,113 @@ class ClientAuthTest(unittest.TestCase):
                 headers = {**origin, "Cookie": response.headers["set-cookie"].split(";", 1)[0]}
                 with client.websocket_connect("ws://localhost/ws", headers=headers) as ws:
                     self.assertEqual(ws.receive()["code"], 4001)
+
+    def test_viewer_access_and_audit(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            set_password(root, "reader", "reader-password")
+            app = FastAPI()
+            app.add_middleware(ClientAuth, cfg={}, directory=root)
+
+            @app.get("/api/session/{name}")
+            def record(name: str):
+                return {"name": name}
+
+            with TestClient(app, base_url="http://localhost") as client:
+                origin = {"Origin": "http://localhost"}
+                client.post("/login", headers=origin,
+                            data={"username": "reader", "password": "reader-password"})
+                self.assertEqual(client.get("/api/session/sample").status_code, 200)
+                self.assertEqual(client.post("/api/llm/soap", headers=origin).status_code, 403)
+                self.assertEqual(client.get("/analysis-tools/").status_code, 403)
+                with self.assertRaises(WebSocketDisconnect):
+                    with client.websocket_connect("ws://localhost/ws", headers=origin):
+                        pass
+                with sqlite3.connect(root / USERS_FILE) as db:
+                    entries = db.execute("SELECT target,status FROM audit WHERE username='reader'").fetchall()
+                db.close()
+                self.assertIn(("/api/session/sample", 200), entries)
+                self.assertIn(("/api/llm/soap", 403), entries)
+
+    def test_existing_account_defaults_to_viewer_and_role_change_preserves_password(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            set_password(root, "existing", "initial-password")
+            path = root / USERS_FILE
+            with sqlite3.connect(path) as db:
+                db.execute("DROP TABLE user_roles")
+            db.close()
+            app = FastAPI()
+            app.add_middleware(ClientAuth, cfg={}, directory=root)
+            with TestClient(app, base_url="http://localhost") as client:
+                origin = {"Origin": "http://localhost"}
+                result = client.post("/login", headers=origin, follow_redirects=False,
+                                     data={"username": "existing", "password": "initial-password"})
+                self.assertEqual(result.status_code, 303)
+                self.assertEqual(role_for(path, "existing"), "viewer")
+                self.assertEqual(client.get("/docs").status_code, 403)
+                set_role(root, "existing", "doctor")
+                self.assertEqual(client.get("/docs").status_code, 200)
+                set_role(root, "existing", "viewer")
+                self.assertEqual(client.get("/docs").status_code, 403)
+
+    def test_totp_enrollment_login_replay_and_recovery(self):
+        import base64
+        from client_auth import configure_totp, matching_step
+
+        # RFC 6238 Appendix B SHA-1 vectors truncated to six digits.
+        secret = base64.b32encode(b"12345678901234567890").decode()
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            set_password(directory, "alice", "test-password", "doctor")
+            app = FastAPI()
+            app.add_middleware(ClientAuth, cfg={}, directory=directory)
+            with TestClient(app, base_url="http://localhost") as client:
+                def login(code="", password="test-password"):
+                    return client.post("/login", data={"username": "alice", "password": password, "otp": code},
+                                       headers={"Origin": "http://localhost"}, follow_redirects=False)
+                initial = login()
+                old_cookie = initial.headers["set-cookie"].split(";", 1)[0]
+                with patch("client_auth.time.time", return_value=59):
+                    with self.assertRaises(ValueError):
+                        configure_totp(directory, "alice", secret, "bad")
+                    configure_totp(directory, "alice", secret, "287082")
+                    self.assertIsNone(matching_step(secret, "287082", 1))
+                with patch("client_auth.time.time", return_value=1111111109):
+                    self.assertEqual(client.get("/docs", headers={"Cookie": old_cookie}).status_code, 401)
+                    self.assertEqual(login().status_code, 401)
+                    self.assertEqual(login("287082").status_code, 401)
+                    self.assertEqual(login("081804", "wrong").status_code, 401)
+                    self.assertEqual(login("081804").status_code, 303)
+                    from client_auth import authenticate
+                    self.assertIsNone(authenticate(directory / USERS_FILE, "alice", "test-password", "081804"))
+                configure_totp(directory, "alice")
+                self.assertIsNotNone(authenticate(directory / USERS_FILE, "alice", "test-password", ""))
+
+    def test_browser_enrollment_for_viewer(self):
+        import base64
+        secret = base64.b32encode(b"12345678901234567890").decode()
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            set_password(root, "alice", "test-password")
+            app = FastAPI()
+            app.add_middleware(ClientAuth, cfg={}, directory=root)
+            with TestClient(app, base_url="http://localhost") as client:
+                origin = {"Origin": "http://localhost"}
+                client.post("/login", data={"username": "alice", "password": "test-password"}, headers=origin)
+                url = "/account/totp"
+                self.assertNotIn("data:image/png", client.get(url).text)
+                self.assertEqual(client.post(url, data={"password": "wrong"}, headers=origin).status_code, 403)
+                with patch("client_auth.new_totp_secret", return_value=secret):
+                    qr = client.post(url, data={"password": "test-password"}, headers=origin)
+                self.assertIn("data:image/png;base64,iVBOR", qr.text)
+                self.assertEqual(qr.headers["cache-control"], "no-store")
+                with patch("client_auth.time.time", return_value=59):
+                    result = client.post(url, data={"code": "287082"}, headers=origin)
+                self.assertEqual(result.status_code, 200)
+                self.assertEqual(client.get(url).status_code, 401)
+                from client_auth import totp_state
+                self.assertTrue(totp_state(root / USERS_FILE, "alice")[0])
 
     def test_remote_bind_requires_tls(self):
         self.assertEqual(server_host({}), "127.0.0.1")

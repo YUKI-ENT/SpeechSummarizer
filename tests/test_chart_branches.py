@@ -44,7 +44,7 @@ class ChartBranchTests(unittest.IsolatedAsyncioTestCase):
         from client_auth import ClientAuth, set_password
         from starlette.middleware import Middleware
 
-        set_password(self.root, "記録者A", "test-client-password")
+        set_password(self.root, "記録者A", "test-client-password", "doctor")
         application = copy.copy(app_module.app)
         application.middleware_stack = None
         application.user_middleware = [
@@ -198,7 +198,7 @@ class ChartBranchTests(unittest.IsolatedAsyncioTestCase):
                 created = await client.post("/api/memos", json={"recorded_by": "別人"}, headers=origin)
                 memo = created.json()["memo"]
                 self.assertEqual(memo["recorded_by"], "記録者A")
-                set_password(self.root, "記録者B", "second-password")
+                set_password(self.root, "記録者B", "second-password", "doctor")
                 login = await client.post("/login", data={"username": "記録者B", "password": "second-password"},
                                           headers=origin)
                 self.assertEqual(login.status_code, 303)

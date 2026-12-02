@@ -42,3 +42,4 @@ log
 
 /.client-password
 /.client-users.sqlite3*
+/.client-totp.key

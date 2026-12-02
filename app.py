@@ -30,7 +30,7 @@ from session_store import SessionIndex, parse_session_name, decode_chart_id
 
 from client_auth import ClientAuth, USERS_FILE, current_recorder, server_host
 import numpy as np
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Body, Request
+from fastapi import Depends, FastAPI, WebSocket, WebSocketDisconnect, Body, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 from tools.analysis_tools.app import app as analysis_tools_app
@@ -1759,7 +1759,27 @@ async def dyna_watch_task():
 # -------------------------
 STATIC_DIR = resolve_relpath("static")
 
-app = FastAPI()
+async def identify_audit_target(request: Request):
+    if request.method != "POST" or not request.url.path.startswith("/api/"):
+        return
+    target = request.scope.get("audit_target")
+    if target is None:
+        return
+    if request.headers.get("content-type", "").split(";")[0] == "application/json":
+        try:
+            payload = await request.json()
+        except (ValueError, UnicodeError):
+            return
+        if isinstance(payload, dict):
+            for key in ("patient_id", "session", "name", "memo_id", "llm_file"):
+                value = payload.get(key)
+                if isinstance(value, str) and value:
+                    target[key] = value[:256]
+    if not target and CURRENT.get("patient_id"):
+        target["active_patient"] = str(CURRENT["patient_id"])
+
+
+app = FastAPI(dependencies=[Depends(identify_audit_target)])
 app.add_middleware(ClientAuth, cfg=CFG, directory=APP_DIR)
 
 
@@ -2050,12 +2070,14 @@ async def _do_patient_switch(pid: str, create_new: bool = True,
 STATIC_DIR = APP_DIR / "static"
 
 @app.get("/")
-async def index():
-    return FileResponse(str(STATIC_DIR / "index.html"))
+async def index(request: Request):
+    page = "viewer" if request.scope.get("clinical_role") == "viewer" else "index"
+    return FileResponse(STATIC_DIR / (page + ".html"))
 
 @app.get("/memo")
-async def memo_page():
-    return FileResponse(str(STATIC_DIR / "memo.html"))
+async def memo_page(request: Request):
+    page = "viewer" if request.scope.get("clinical_role") == "viewer" else "memo"
+    return FileResponse(STATIC_DIR / (page + ".html"))
 
 @app.get("/api/version")
 async def api_version():
