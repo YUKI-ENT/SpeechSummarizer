@@ -166,10 +166,18 @@ class ClientAuthTest(unittest.TestCase):
                     self.assertIsNone(matching_step(secret, "287082", 1))
                 with patch("client_auth.time.time", return_value=1111111109):
                     self.assertEqual(client.get("/docs", headers={"Cookie": old_cookie}).status_code, 401)
-                    self.assertEqual(login().status_code, 401)
-                    self.assertEqual(login("287082").status_code, 401)
-                    self.assertEqual(login("081804", "wrong").status_code, 401)
-                    logged_in = login("081804")
+                    import re
+                    self.assertNotIn('name="otp"', client.get("/login").text)
+                    self.assertEqual(login(password="wrong").status_code, 401)
+                    prompt = login()
+                    self.assertEqual(prompt.status_code, 200)
+                    self.assertNotIn("set-cookie", prompt.headers)
+                    challenge = re.search(r'name="challenge" value="([^"]+)"', prompt.text)[1]
+                    def submit(code):
+                        return client.post("/login/otp", data={"challenge": challenge, "otp": code},
+                                           headers={"Origin": "http://localhost"}, follow_redirects=False)
+                    self.assertEqual(submit("287082").status_code, 401)
+                    logged_in = submit("081804")
                     self.assertEqual(logged_in.status_code, 303)
                     from client_auth import authenticate
                     self.assertIsNone(authenticate(directory / USERS_FILE, "alice", "test-password", "081804"))

@@ -96,15 +96,23 @@ LOGIN_FORM = """<form method="post" action="/login">
       <!-- login-message -->
       <label>ユーザー名<input name="username" autocomplete="username" required autofocus></label>
       <label>パスワード<input name="password" type="password" autocomplete="current-password" required></label>
-      <label>認証アプリの6桁コード（登録済みの方）<input name="otp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"></label>
       <button type="submit">ログイン</button>
     </form>"""
 
 
-def login_page(message="", status_code=200):
+OTP_FORM = """<form method="post" action="/login/otp">
+      <!-- login-message -->
+      <input type="hidden" name="challenge" value="{challenge}">
+      <label>認証アプリの6桁コード<input name="otp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required autofocus></label>
+      <button type="submit">ログイン</button>
+    </form>"""
+
+
+def login_page(message="", status_code=200, challenge=None):
+    form = OTP_FORM.replace("{challenge}", challenge) if challenge else LOGIN_FORM
     alert = f'<p class="error" role="alert">{escape(message)}</p>' if message else ""
-    return HTMLResponse(AUTH_LAYOUT.format(title="ログイン", nonce=secrets.token_urlsafe(16),
-                                           content=LOGIN_FORM.replace("<!-- login-message -->", alert),
+    return HTMLResponse(AUTH_LAYOUT.format(title="二要素認証" if challenge else "ログイン", nonce=secrets.token_urlsafe(16),
+                                           content=form.replace("<!-- login-message -->", alert),
                                            footer="認証は当日限りです（サーバー時刻の午前0時まで）。"), status_code)
 
 
@@ -283,21 +291,28 @@ def configure_totp(directory, username, secret=None, code="", *, actor=None):
         write_event(db, actor or os_user.getuser(), "totp_enable" if encrypted else "totp_disable", username, 200)
 
 
-def authenticate(path, username, password, code):
+def authenticate(path, username, password, code, *, begin_login=False, proof=None):
     if not path.is_file() or len(password.encode()) > 256:
         return None
     with closing(sqlite3.connect(path)) as db, db:
         query = "SELECT salt, digest FROM users WHERE username=?"
         row = db.execute(query, (username,)).fetchone()
         salt, expected = row or (bytes(16), bytes(64))
-        if not hmac.compare_digest(digest(password, salt), expected) or row is None:
+        if proof is not None:
+            if row != proof[0]:
+                return None
+        elif not hmac.compare_digest(digest(password, salt), expected) or row is None:
             return None
         db.execute("BEGIN IMMEDIATE")
         if db.execute(query, (username,)).fetchone() != row:
             return None
         factor = db.execute("SELECT secret,last_step,revision FROM totp WHERE username=?", (username,)).fetchone()
         encrypted, last_step, revision = factor or (None, -1, 0)
+        if proof is not None and (encrypted is None or revision != proof[1]):
+            return None
         if encrypted is not None:
+            if begin_login:
+                return row, revision
             secret = totp_cipher(path.parent).decrypt(encrypted)
             step = matching_step(secret, code, last_step)
             if step is None:
@@ -327,6 +342,7 @@ class ClientAuth:
         self.token = ""
         self.expires = 0
         self.revoked = asyncio.Event()
+        self.challenges = {}
         self.attempts = deque()
         self.pending_factor = None
 
@@ -351,10 +367,27 @@ class ClientAuth:
         fields = parse_qs(body.decode(errors="replace"))
         username = fields.get("username", [""])[0].strip()
         password = fields.get("password", [""])[0]
-        revision = await asyncio.to_thread(authenticate, self.path, username, password, fields.get("otp", [""])[0])
-        if revision is None:
-            audit(self.path, username, "login", "", 401)
-            return login_page("ユーザー名・パスワード・認証コードを確認してください", 401)
+        if scope["path"] == "/login/otp":
+            token = fields.get("challenge", [""])[0]
+            entry = self.challenges.pop(token, None)
+            if entry is None or entry[0] <= now:
+                return login_page("ユーザー名とパスワードをもう一度入力してください", 401)
+            _, username, proof = entry
+            revision = await asyncio.to_thread(authenticate, self.path, username, "", fields.get("otp", [""])[0], proof=proof)
+            if revision is None:
+                audit(self.path, username, "login", "", 401)
+                self.challenges[token] = entry
+                return login_page("認証コードを確認してください", 401, token)
+        else:
+            revision = await asyncio.to_thread(authenticate, self.path, username, password, "", begin_login=True)
+            if revision is None:
+                audit(self.path, username, "login", "", 401)
+                return login_page("ユーザー名とパスワードを確認してください", 401)
+            if isinstance(revision, tuple):
+                self.challenges = {k: v for k, v in self.challenges.items() if v[0] > now}
+                token = secrets.token_urlsafe(32)
+                self.challenges[token] = (now + 300, username, revision)
+                return login_page(challenge=token)
         self.revoke()
         self.revoked = asyncio.Event()
         audit(self.path, username, "login", "", 303)
@@ -503,7 +536,7 @@ class ClientAuth:
         path = scope["path"]
         if not trusted or (method not in {"GET", "HEAD", "OPTIONS"} and not origin_ok):
             response = JSONResponse({"error": "forbidden"}, 403)
-        elif path == "/login" and method == "POST":
+        elif path in {"/login", "/login/otp"} and method == "POST":
             response = await self.login(scope, receive)
         elif path == "/login" and method == "GET":
             response = login_page()
