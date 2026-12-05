@@ -3,7 +3,7 @@
 
 ## 概要
 SpeechSummarizer は、医療現場向けに設計されたリアルタイム音声認識＋AI要約システムです。
-- Faster-Whisper による音声認識（ASR）
+- Faster-Whisper （Qwen3-ASRも選択可）による音声認識（ASR）
 - GPU / CPU 両対応
 - OpenAI互換API連携による SOAP 形式などの要約生成（LM Studio、FreeTokensなど）
 - Windows EXE / Python 実行 両対応
@@ -11,6 +11,7 @@ SpeechSummarizer は、医療現場向けに設計されたリアルタイム音
 - 難聴モード（大字幕表示）
 - 誤変換補正機能：correction ルールによる自動補正
 - 電子カルテ：ダイナミクスと連動して患者IDごとに履歴保存
+- ユーザー認証、2要素認証、権限分離、監査ログ等セキュリティ機能
   
 等の機能を持ち、診察会話の文字起こし、SOAP生成、カルテ補助を目的にしてます
 
